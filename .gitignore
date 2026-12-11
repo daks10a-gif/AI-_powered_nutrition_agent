@@ -1,0 +1,24 @@
+# Environment & secrets
+.env
+.env.*
+!.env.template
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Local SQLite session logs & Chainlit runtime files
+*.db
+*.sqlite
+!chroma/chroma.sqlite3
+.files/
+.chainlit/.files/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/

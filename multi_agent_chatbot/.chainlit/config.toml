@@ -1,0 +1,27 @@
+[project]
+session_timeout = 3600
+user_session_timeout = 1296000
+cache = false
+allow_origins = ["*"]
+
+[features]
+unsafe_allow_html = false
+latex = false
+
+[UI]
+# Custom application title shown in browser tab & top bar
+name = "NutriPulse Studio"
+
+# Show full Chain-of-Thought and live tool-call telemetry cards
+cot = "full"
+
+# Clean light-mode editorial theme with custom CSS, JS, and SVG emblem
+default_theme = "light"
+layout = "wide"
+alert_style = "modern"
+custom_css = "/public/stylesheet.css"
+custom_js = "/public/custom.js"
+logo_file_url = "/public/logo.svg"
+
+[meta]
+generated_by = "2.8.0"
