@@ -1,7 +1,8 @@
 import os
+import re
+import sqlite3
 from pathlib import Path
 
-import chromadb
 import dotenv
 from agents import (
     Agent,
@@ -26,8 +27,6 @@ dotenv.load_dotenv()
 # ==============================================================================
 # 0. GOOGLE GEMINI CLIENT SETUP (OpenAI-Compatible Chat Completions Adapter)
 # ==============================================================================
-# Route OpenAI Agents SDK calls to Google AI Studio's OpenAI-compatible endpoint.
-# Disabling OpenAI cloud tracing prevents 401 Unauthorized trace export errors.
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 gemini_api_key = (
     os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
@@ -52,31 +51,127 @@ gemini_model = OpenAIChatCompletionsModel(
 )
 
 # ==============================================================================
-# 1. RAG SETUP (ChromaDB Vector Database)
+# 1. LOW-RAM LAZY RAG READER (Reads chroma/chroma.sqlite3 Without ONNX OOM)
 # ==============================================================================
 chroma_path = Path(__file__).parent.parent / "chroma"
-chroma_client = chromadb.PersistentClient(path=str(chroma_path))
-nutrition_db = chroma_client.get_collection(name="nutrition_db")
+_cached_nutrition_records: list[dict] | None = None
+_chroma_collection = None
+
+
+def _load_sqlite_nutrition_db() -> list[dict]:
+    global _cached_nutrition_records
+    if _cached_nutrition_records is not None:
+        return _cached_nutrition_records
+
+    db_file = chroma_path / "chroma.sqlite3"
+    if not db_file.exists():
+        _cached_nutrition_records = []
+        return _cached_nutrition_records
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        cur = conn.cursor()
+        seg_row = cur.execute(
+            """
+            SELECT s.id
+            FROM collections c
+            JOIN segments s ON s.collection = c.id
+            WHERE c.name = 'nutrition_db' AND s.scope = 'METADATA'
+            LIMIT 1
+            """
+        ).fetchone()
+        if not seg_row:
+            _cached_nutrition_records = []
+            return _cached_nutrition_records
+
+        rows = cur.execute(
+            """
+            SELECT e.id, m.key, m.string_value, m.int_value, m.float_value
+            FROM embeddings e
+            JOIN embedding_metadata m ON e.id = m.id
+            WHERE e.segment_id = ?
+              AND m.key IN ('food_item', 'food_category', 'calories_per_100g', 'keywords')
+            """,
+            (seg_row[0],),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    by_id: dict[int, dict] = {}
+    for eid, key, sval, ival, fval in rows:
+        rec = by_id.setdefault(eid, {})
+        rec[key] = sval if sval is not None else (fval if fval is not None else ival)
+
+    _cached_nutrition_records = [
+        rec for rec in by_id.values() if "food_item" in rec and "calories_per_100g" in rec
+    ]
+    return _cached_nutrition_records
+
+
+def _query_sqlite_nutrition_db(query: str, max_results: int = 3) -> list[dict]:
+    records = _load_sqlite_nutrition_db()
+    q = query.lower().strip()
+    q_tokens = set(re.findall(r"[a-z0-9]+", q))
+    q_stems = {t.rstrip("s") for t in q_tokens if len(t) >= 3}
+
+    scored: list[tuple[float, dict]] = []
+    for rec in records:
+        item = str(rec.get("food_item", "")).lower()
+        cat = str(rec.get("food_category", "")).lower()
+        kw = str(rec.get("keywords", "")).lower()
+        item_tokens = set(re.findall(r"[a-z0-9]+", item))
+        item_stems = {t.rstrip("s") for t in item_tokens if len(t) >= 3}
+        cat_tokens = set(re.findall(r"[a-z0-9]+", cat + " " + kw))
+
+        score = 0.0
+        if item == q:
+            score += 100.0
+        elif q in item:
+            score += 45.0 + (len(q) / max(len(item), 1)) * 20.0
+        if q_tokens:
+            score += len(q_tokens & item_tokens) * 20.0
+            score += len(q_stems & item_stems) * 14.0
+            score += len(q_tokens & cat_tokens) * 3.0
+
+        if score >= 14.0:
+            scored.append((score, rec))
+
+    scored.sort(key=lambda pair: (-pair[0], len(str(pair[1].get("food_item", "")))))
+    return [rec for _, rec in scored[:max_results]]
+
+
+def _get_chroma_collection():
+    global _chroma_collection
+    if _chroma_collection is None:
+        import chromadb
+
+        client = chromadb.PersistentClient(path=str(chroma_path))
+        _chroma_collection = client.get_collection(name="nutrition_db")
+    return _chroma_collection
 
 
 @function_tool
 def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
     """
-    Tool function for the local ChromaDB RAG database to look up per-100g calorie
-    information for specific food ingredients (not full meals).
+    Tool function for the local nutrition_db knowledge base to look up per-100g
+    calorie information for specific food ingredients (not full meals).
     """
-    results = nutrition_db.query(query_texts=[query], n_results=max_results)
-
-    if not results["documents"] or not results["documents"][0]:
-        return f"No nutrition information found for: {query}"
+    if os.environ.get("USE_CHROMA_ONNX", "").lower() == "true":
+        collection = _get_chroma_collection()
+        results = collection.query(query_texts=[query], n_results=max_results)
+        if not results["documents"] or not results["documents"][0]:
+            return f"No nutrition information found for: {query}"
+        matches = results["metadatas"][0]
+    else:
+        matches = _query_sqlite_nutrition_db(query, max_results=max_results)
+        if not matches:
+            return f"No nutrition information found for: {query}"
 
     formatted_results = []
-    for i, _doc in enumerate(results["documents"][0]):
-        metadata = results["metadatas"][0][i]
-        food_item = metadata["food_item"].title()
+    for metadata in matches:
+        food_item = str(metadata["food_item"]).title()
         calories = metadata["calories_per_100g"]
-        category = metadata["food_category"].title()
-
+        category = str(metadata.get("food_category", "General")).title()
         formatted_results.append(
             f"{food_item} ({category}): {calories} calories per 100g"
         )
@@ -98,9 +193,9 @@ exa_search_mcp = MCPServerStreamableHttp(
     name="Exa Search MCP",
     params={
         "url": exa_mcp_url,
-        "timeout": 200,
+        "timeout": 60,
     },
-    client_session_timeout_seconds=200,
+    client_session_timeout_seconds=60,
     cache_tools_list=True,
     max_retry_attempts=1,
 )
