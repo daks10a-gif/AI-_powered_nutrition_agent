@@ -15,7 +15,6 @@ opentelemetry-semantic-conventions==0.58b0
 traceloop-sdk==0.47.1
 
 # Local RAG Vector Store (matches bundled chroma/chroma.sqlite3)
-chromadb==1.0.21
 
 # MCP & Configuration
 mcp>=1.14.0
