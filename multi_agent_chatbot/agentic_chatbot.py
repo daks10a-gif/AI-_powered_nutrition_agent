@@ -11,7 +11,7 @@ dotenv.load_dotenv()
 from agents import InputGuardrailTripwireTriggered, Runner, SQLiteSession
 from nutrition_agent import exa_search_mcp, gemini_api_key, nutrition_agent
 from openai.types.responses import ResponseTextDeltaEvent
-
+from langchain_openai import ChatOpenAi
 
 # ==============================================================================
 # 1. TOP NAVIGATION MODE PROFILES (Switchable Modes in Header)
