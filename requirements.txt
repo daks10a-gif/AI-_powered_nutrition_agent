@@ -23,4 +23,5 @@ python-dotenv>=1.1.1
 
 # Python 3.13 compatibility (auto-skipped on Python 3.11/3.12 Windows setups)
 audioop-lts>=0.2.1; python_version >= "3.13"
+langchain_openai
 
